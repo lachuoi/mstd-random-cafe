@@ -5,6 +5,9 @@ edition = "2024"
 authors = ["Seungjin Kim <seungjin@duck.com>"]
 license = "MIT OR Apache-2.0"
 
+[package.metadata.component]
+package = "component:mstd-random-cafe"
+
 [lib]
 name = "mstd_random_cafe"
 path = "src/lib.rs"
@@ -24,11 +27,8 @@ base64 = "0.21"
 wit-bindgen = "0.62"
 wasip3 = { version = "0.9", features = ["async-spawn"] }
 
-[package.metadata.component]
-package = "component:mstd-random-cafe"
-
 [profile.release]
-panic = 'abort'
+panic = "abort"
 strip = true
 opt-level = "z"
 lto = true
