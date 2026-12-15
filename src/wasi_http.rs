@@ -9,6 +9,21 @@
 use wasi as bindings;
 use anyhow::Result;
 
+/// Number of seconds used for the connect / first-byte / between-bytes
+/// timeouts of every outgoing HTTP request. Read once from the
+/// `HTTP_REQUEST_TIMEOUT_SECS` environment variable (default: 60).
+fn request_timeout_nanos() -> u64 {
+    static TIMEOUT_NANOS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *TIMEOUT_NANOS.get_or_init(|| {
+        let secs = std::env::var("HTTP_REQUEST_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&s| s > 0)
+            .unwrap_or(60);
+        secs * 1_000_000_000
+    })
+}
+
 pub async fn http_request(
     method: bindings::http::types::Method,
     url: &str,
@@ -32,6 +47,24 @@ async fn http_request_recursive(
 
     use bindings::http::types::{OutgoingRequest, Fields, Scheme, OutgoingBody};
     use bindings::http::outgoing_handler::handle;
+
+    let options = bindings::http::types::RequestOptions::new();
+    let timeout = request_timeout_nanos();
+    if options.set_connect_timeout(Some(timeout)).is_err() {
+        eprintln!(
+            "warning: set_connect_timeout not supported by this runtime"
+        );
+    }
+    if options.set_first_byte_timeout(Some(timeout)).is_err() {
+        eprintln!(
+            "warning: set_first_byte_timeout not supported by this runtime"
+        );
+    }
+    if options.set_between_bytes_timeout(Some(timeout)).is_err() {
+        eprintln!(
+            "warning: set_between_bytes_timeout not supported by this runtime"
+        );
+    }
 
     let parsed_url = url::Url::parse(url)?;
     let scheme = match parsed_url.scheme() {
@@ -76,7 +109,7 @@ async fn http_request_recursive(
     let outgoing_body = request.body().map_err(|_| anyhow::anyhow!("failed to get body"))?;
     let stream = outgoing_body.write().map_err(|_| anyhow::anyhow!("failed to get stream"))?;
 
-    let future_response = handle(request, None).map_err(|e| anyhow::anyhow!("failed to send request: {:?}", e))?;
+    let future_response = handle(request, Some(options)).map_err(|e| anyhow::anyhow!("failed to send request: {:?}", e))?;
     
     if let Some(ref b) = body {
         for chunk in b.chunks(4096) {

@@ -51,6 +51,59 @@ pub enum MyError {
     AnyhowError(#[from] anyhow::Error),
 }
 
+/// Retry a fallible async operation against Mastodon with an increasing
+/// backoff between attempts. The wait schedule (seconds between retries)
+/// is read from `MSTDN_RETRY_BACKOFF_SECS` (comma-separated) and defaults
+/// to 1, 2, 4 and 8 minutes.
+async fn retry_with_backoff<F, Fut, T>(
+    label: &str,
+    mut op: F,
+) -> Result<T, MyError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let backoff_secs: Vec<u64> =
+        env::var("MSTDN_RETRY_BACKOFF_SECS")
+            .ok()
+            .map(|v| {
+                v.split(',')
+                    .filter_map(|s| s.trim().parse::<u64>().ok())
+                    .collect()
+            })
+            .filter(|v: &Vec<u64>| !v.is_empty())
+            .unwrap_or_else(|| vec![60, 120, 240, 480]);
+
+    for (attempt, secs) in backoff_secs.iter().enumerate() {
+        match op().await {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                eprintln!(
+                    "{}: attempt {} failed: {:?}. Retrying in {}s...",
+                    label,
+                    attempt + 1,
+                    e,
+                    secs
+                );
+                bindings::clocks::monotonic_clock::subscribe_duration(
+                    secs * 1_000_000_000,
+                )
+                .block();
+            }
+        }
+    }
+
+    // Final attempt after the last backoff wait.
+    op().await.map_err(|e| {
+        MyError::AnyhowError(anyhow::anyhow!(
+            "{} failed after {} attempts: {:?}",
+            label,
+            backoff_secs.len() + 1,
+            e
+        ))
+    })
+}
+
 fn get_random_city(r: &mut Place, g: Vec<Geopoint>) -> Result<(), MyError> {
     let mut weighted_points: Vec<Geopoint> = Vec::new();
     let weighted_countries_env = env::var("WEIGHTED_COUNTRIES")
@@ -115,21 +168,49 @@ async fn ask_to_google(r: &Place) -> Result<Vec<Value>> {
         }
     }
 
+    let min_rating: f64 = env::var("MIN_RATING")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3.0);
+    let min_ratings_total: f64 = env::var("MIN_RATINGS_TOTAL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10.0);
+
     let mut filtered_places: Vec<Value> = Vec::new();
     if let Some(results) = resp["results"].as_array() {
+        let debug = env::var("DEBUG_PLACES").is_ok();
         for i in results {
+            let name = i["name"].as_str().unwrap_or("?");
             let types =
                 i["types"].as_array().map(|v| v.as_slice()).unwrap_or(&[]);
             if types
                 .iter()
                 .any(|t| excluded_types.contains(&t.as_str().unwrap_or("")))
             {
+                if debug {
+                    eprintln!(
+                        "places-filter: drop '{}' (excluded type in {:?})",
+                        name,
+                        types
+                            .iter()
+                            .filter_map(|t| t.as_str())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    );
+                }
                 continue;
             }
-            if i["rating"].as_f64().unwrap_or(0_f64) >= 3_f64
-                && i["user_ratings_total"].as_f64().unwrap_or(0_f64) >= 100_f64
-            {
+            let rating = i["rating"].as_f64().unwrap_or(0_f64);
+            let ratings_total =
+                i["user_ratings_total"].as_f64().unwrap_or(0_f64);
+            if rating >= min_rating && ratings_total >= min_ratings_total {
                 filtered_places.push(i.clone());
+            } else if debug {
+                eprintln!(
+                    "places-filter: drop '{}' (rating {} < {} or {} ratings < {})",
+                    name, rating, min_rating, ratings_total, min_ratings_total
+                );
             }
         }
     }
@@ -365,53 +446,69 @@ async fn upload_mstd_images(r: &mut Place) -> Result<(), MyError> {
     let mstdn_uri = env::var("MSTDN_URI").expect("MSTDN_URI not set");
 
     for (i, data) in r.pics_data.iter().enumerate() {
-        println!("Uploading image {}/{} ({} bytes) to Mastodon...", i + 1, r.pics_data.len(), data.len());
-        let url = format!("https://{}/api/v2/media", mstdn_uri);
-        let boundary = "---------------------------12345678901234567890";
-        let alt_text = r
-            .pics_alt_texts
-            .get(i)
-            .cloned()
-            .unwrap_or_else(|| "A cafe image.".to_string());
-
-        let mut body = Vec::new();
-        // File part
-        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-        body.extend_from_slice(format!("Content-Disposition: form-data; name=\"file\"; filename=\"img-{}.jpg\"\r\n", i).as_bytes());
-        body.extend_from_slice(b"Content-Type: image/jpeg\r\n\r\n");
-        body.extend_from_slice(data);
-        body.extend_from_slice(b"\r\n");
-
-        // Description part
-        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-        body.extend_from_slice(
-            b"Content-Disposition: form-data; name=\"description\"\r\n\r\n",
+        println!(
+            "Uploading image {}/{} ({} bytes) to Mastodon...",
+            i + 1,
+            r.pics_data.len(),
+            data.len()
         );
-        body.extend_from_slice(alt_text.as_bytes());
-        body.extend_from_slice(b"\r\n");
+        let alt_text_owned = r.pics_alt_texts.get(i).cloned();
 
-        body.extend_from_slice(format!("--{}--\r\n", boundary).as_bytes());
+        let resp_body = retry_with_backoff(
+            &format!("upload media {}/{}", i + 1, r.pics_data.len()),
+            || async {
+                let url = format!("https://{}/api/v2/media", mstdn_uri);
+                let boundary = "---------------------------12345678901234567890";
+                let alt_text = alt_text_owned
+                    .clone()
+                    .unwrap_or_else(|| "A cafe image.".to_string());
 
-        let headers = vec![
-            (
-                "Authorization".to_string(),
-                format!("Bearer {}", access_token).into_bytes(),
-            ),
-            (
-                "Content-Type".to_string(),
-                format!("multipart/form-data; boundary={}", boundary)
-                    .into_bytes(),
-            ),
-        ];
+                let mut body = Vec::new();
+                // File part
+                body.extend_from_slice(
+                    format!("--{}\r\n", boundary).as_bytes(),
+                );
+                body.extend_from_slice(format!("Content-Disposition: form-data; name=\"file\"; filename=\"img-{}.jpg\"\r\n", i).as_bytes());
+                body.extend_from_slice(b"Content-Type: image/jpeg\r\n\r\n");
+                body.extend_from_slice(data);
+                body.extend_from_slice(b"\r\n");
 
-        let resp_body = http_request(
-            bindings::http::types::Method::Post,
-            &url,
-            headers,
-            Some(body),
+                // Description part
+                body.extend_from_slice(
+                    format!("--{}\r\n", boundary).as_bytes(),
+                );
+                body.extend_from_slice(
+                    b"Content-Disposition: form-data; name=\"description\"\r\n\r\n",
+                );
+                body.extend_from_slice(alt_text.as_bytes());
+                body.extend_from_slice(b"\r\n");
+
+                body.extend_from_slice(
+                    format!("--{}--\r\n", boundary).as_bytes(),
+                );
+
+                let headers = vec![
+                    (
+                        "Authorization".to_string(),
+                        format!("Bearer {}", access_token).into_bytes(),
+                    ),
+                    (
+                        "Content-Type".to_string(),
+                        format!("multipart/form-data; boundary={}", boundary)
+                            .into_bytes(),
+                    ),
+                ];
+
+                http_request(
+                    bindings::http::types::Method::Post,
+                    &url,
+                    headers,
+                    Some(body),
+                )
+                .await
+            },
         )
-        .await
-        .map_err(|e| MyError::AnyhowError(e))?;
+        .await?;
 
         let it: Value = serde_json::from_slice(&resp_body)
             .map_err(|e| MyError::AnyhowError(e.into()))?;
@@ -424,9 +521,6 @@ async fn upload_mstd_images(r: &mut Place) -> Result<(), MyError> {
 
 async fn post_message(r: &Place) -> Result<(), MyError> {
     println!("Posting status message to Mastodon...");
-    let mstdn_uri = env::var("MSTDN_URI").expect("MSTDN_URI not set");
-    let access_token =
-        env::var("MSTDN_ACCESS_TOKEN").expect("MSTDN_ACCESS_TOKEN not set");
 
     let msg = format!(
         "{}\n{}\n{}\nhttps://www.google.com/maps/search/?api=1&query={},{}&query_place_id={}\n#coffee #cafe",
@@ -438,34 +532,39 @@ async fn post_message(r: &Place) -> Result<(), MyError> {
         r.place_id,
     );
 
-    let b = json!({
-        "status": msg,
-        "visibility": "public",
-        "language": "eng",
-        "media_ids": r.mstd_media_ids,
-    });
+    retry_with_backoff("post status message", || async {
+        let mstdn_uri = env::var("MSTDN_URI").expect("MSTDN_URI not set");
+        let access_token =
+            env::var("MSTDN_ACCESS_TOKEN").expect("MSTDN_ACCESS_TOKEN not set");
 
-    let body =
-        serde_json::to_vec(&b).map_err(|e| MyError::AnyhowError(e.into()))?;
-    let headers = vec![
-        (
-            "Authorization".to_string(),
-            format!("Bearer {}", access_token).into_bytes(),
-        ),
-        (
-            "Content-Type".to_string(),
-            "application/json".to_string().into_bytes(),
-        ),
-    ];
+        let b = json!({
+            "status": msg,
+            "visibility": "public",
+            "language": "eng",
+            "media_ids": r.mstd_media_ids,
+        });
 
-    http_request(
-        bindings::http::types::Method::Post,
-        &format!("https://{}/api/v1/statuses", mstdn_uri),
-        headers,
-        Some(body),
-    )
-    .await
-    .map_err(|e| MyError::AnyhowError(e))?;
+        let body = serde_json::to_vec(&b).map_err(anyhow::Error::from)?;
+        let headers = vec![
+            (
+                "Authorization".to_string(),
+                format!("Bearer {}", access_token).into_bytes(),
+            ),
+            (
+                "Content-Type".to_string(),
+                "application/json".to_string().into_bytes(),
+            ),
+        ];
+
+        http_request(
+            bindings::http::types::Method::Post,
+            &format!("https://{}/api/v1/statuses", mstdn_uri),
+            headers,
+            Some(body),
+        )
+        .await
+    })
+    .await?;
 
     println!("New msg posted");
     Ok(())
