@@ -9,13 +9,14 @@
 mod wasi_http;
 
 use anyhow::Result;
-use base64::Engine;
-use rand::seq::SliceRandom;
+use rand::seq::IndexedRandom;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::env;
-use wasi as bindings;
 use wasi_http::http_request;
+use wasip3::http::types::Method;
+
+wit_bindgen::generate!({ world: "mstd-random-cafe", path: "wit", generate_all });
 
 #[derive(Debug, Default)]
 struct Place {
@@ -63,16 +64,15 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
-    let backoff_secs: Vec<u64> =
-        env::var("MSTDN_RETRY_BACKOFF_SECS")
-            .ok()
-            .map(|v| {
-                v.split(',')
-                    .filter_map(|s| s.trim().parse::<u64>().ok())
-                    .collect()
-            })
-            .filter(|v: &Vec<u64>| !v.is_empty())
-            .unwrap_or_else(|| vec![60, 120, 240, 480]);
+    let backoff_secs: Vec<u64> = env::var("MSTDN_RETRY_BACKOFF_SECS")
+        .ok()
+        .map(|v| {
+            v.split(',')
+                .filter_map(|s| s.trim().parse::<u64>().ok())
+                .collect()
+        })
+        .filter(|v: &Vec<u64>| !v.is_empty())
+        .unwrap_or_else(|| vec![60, 120, 240, 480]);
 
     for (attempt, secs) in backoff_secs.iter().enumerate() {
         match op().await {
@@ -85,10 +85,7 @@ where
                     e,
                     secs
                 );
-                bindings::clocks::monotonic_clock::subscribe_duration(
-                    secs * 1_000_000_000,
-                )
-                .block();
+                sleep(std::time::Duration::from_secs(*secs)).await;
             }
         }
     }
@@ -102,6 +99,10 @@ where
             e
         ))
     })
+}
+
+async fn sleep(d: std::time::Duration) {
+    wasip3::clocks::monotonic_clock::wait_for(d.as_nanos() as u64).await;
 }
 
 fn get_random_city(r: &mut Place, g: Vec<Geopoint>) -> Result<(), MyError> {
@@ -124,7 +125,7 @@ fn get_random_city(r: &mut Place, g: Vec<Geopoint>) -> Result<(), MyError> {
         }
     }
 
-    match weighted_points.choose(&mut rand::thread_rng()) {
+    match weighted_points.choose(&mut rand::rng()) {
         Some(c) => {
             r.lat = c.lat;
             r.lng = c.lng;
@@ -150,9 +151,7 @@ async fn ask_to_google(r: &Place) -> Result<Vec<Value>> {
         r.lat, r.lng, api_key
     );
 
-    let resp_body =
-        http_request(bindings::http::types::Method::Get, &url, vec![], None)
-            .await?;
+    let resp_body = http_request(Method::Get, &url, vec![], None).await?;
     let resp: Value = serde_json::from_slice(&resp_body)?;
 
     // The Places API returns HTTP 200 even for request errors, so the
@@ -235,17 +234,15 @@ async fn search_nearby(r: &mut Place) -> Result<()> {
             "No places found, trying another city ({}/{})...",
             retries, MAX_CITY_RETRIES
         );
-        // In WASI, we don't have thread::sleep, so use poll/subscribe
-        // for a 1 second buffer between retries.
-        bindings::clocks::monotonic_clock::subscribe_duration(1_000_000_000)
-            .block();
+        // 1 second buffer between city retries.
+        sleep(std::time::Duration::from_secs(1)).await;
         let geopoints = get_geopoints()?;
         get_random_city(r, geopoints).map_err(|e| anyhow::anyhow!(e))?;
         filtered_places = ask_to_google(r).await?;
     }
 
     let p = filtered_places
-        .choose(&mut rand::thread_rng())
+        .choose(&mut rand::rng())
         .expect("getting filtered_places randomly failed");
 
     r.place_id = p["place_id"].as_str().unwrap_or_default().to_string();
@@ -273,10 +270,9 @@ async fn get_place_details(r: &mut Place) -> Result<(), MyError> {
         r.place_id, api_key
     );
 
-    let resp_body =
-        http_request(bindings::http::types::Method::Get, &url, vec![], None)
-            .await
-            .map_err(|e| MyError::AnyhowError(e))?;
+    let resp_body = http_request(Method::Get, &url, vec![], None)
+        .await
+        .map_err(MyError::AnyhowError)?;
     let resp: Value = serde_json::from_slice(&resp_body)
         .map_err(|e| MyError::AnyhowError(e.into()))?;
 
@@ -306,14 +302,9 @@ async fn get_place_details(r: &mut Place) -> Result<(), MyError> {
             "https://maps.googleapis.com/maps/api/place/photo?maxwidth=800&photoreference={}&key={}",
             photo_ref, api_key
         );
-        let data = http_request(
-            bindings::http::types::Method::Get,
-            &url,
-            vec![],
-            None,
-        )
-        .await
-        .map_err(|e| MyError::AnyhowError(e))?;
+        let data = http_request(Method::Get, &url, vec![], None)
+            .await
+            .map_err(MyError::AnyhowError)?;
         println!("Downloaded photo {}/{} ({} bytes)", i + 1, n, data.len());
         r.pics_data.push(data);
     }
@@ -326,102 +317,37 @@ async fn generate_alt_texts(r: &mut Place) -> Result<(), MyError> {
         return Ok(());
     }
 
-    let gemini_key =
-        env::var("GEMINI_API_KEY").or_else(|_| env::var("GOOGLE_API_KEY"));
-    let gemini_key = match gemini_key {
-        Ok(k) => k,
-        Err(_) => {
-            println!(
-                "Warning: Neither GEMINI_API_KEY nor GOOGLE_API_KEY is set. Skipping alt-text generation."
-            );
-            return Ok(());
-        }
-    };
-
-    let gemini_uri = env::var("GEMINI_API_KEY_API_URI")
-        .unwrap_or_else(|_| "https://generativelanguage.googleapis.com/v1/models/gemini-1.5-flash:generateContent".to_string());
-
-    let url: String = if gemini_uri.contains("key=") {
-        gemini_uri
-    } else {
-        let separator = if gemini_uri.contains('?') { "&" } else { "?" };
-        format!("{}{}{}key={}", gemini_uri, "", separator, gemini_key)
-    };
+    // Alt text is generated by the `image-alt-text` WASI p3 component, which
+    // this component imports as `lachuoi:alt-text/alt` and is linked with by
+    // `wac` (see the justfile). The provider reads its own key
+    // (`SYNTHETIC_API_KEY`, or `GEMINI_API_KEY` for `gemini`) from the env.
+    let provider = env::var("ALT_TEXT_PROVIDER")
+        .unwrap_or_else(|_| "synthetic".to_string());
+    let lang = env::var("ALT_TEXT_LANG").unwrap_or_else(|_| "en".to_string());
 
     println!(
-        "Generating alt-texts for {} images one by one with 1s buffer...",
-        r.pics_data.len()
+        "Generating alt-texts for {} images with provider '{}' one by one with 1s buffer...",
+        r.pics_data.len(),
+        provider
     );
 
     for (i, data) in r.pics_data.iter().enumerate() {
         if i > 0 {
             // 1 second buffer
-            let duration = 1_000_000_000; // 1 second in nanoseconds
-            bindings::clocks::monotonic_clock::subscribe_duration(duration)
-                .block();
+            sleep(std::time::Duration::from_secs(1)).await;
         }
 
-        let base64_image =
-            base64::engine::general_purpose::STANDARD.encode(data);
-
-        let body = json!({
-            "contents": [{
-                "parts": [
-                    {"text": "Describe this image for Mastodon alt-text. Focus on the cafe atmosphere, decor, or coffee/food shown. Keep the description under 400 characters."},
-                    {
-                        "inline_data": {
-                            "mime_type": "image/jpeg",
-                            "data": base64_image
-                        }
-                    }
-                ]
-            }]
-        });
-
-        let body_bytes = match serde_json::to_vec(&body) {
-            Ok(b) => b,
-            Err(e) => {
-                println!(
-                    "Warning: Failed to serialize Gemini request for image {}: {:?}",
-                    i, e
-                );
-                r.pics_alt_texts.push("A cafe image.".to_string());
-                continue;
-            }
-        };
-
-        let headers = vec![(
-            "Content-Type".to_string(),
-            "application/json".to_string().into_bytes(),
-        )];
-
-        match http_request(
-            bindings::http::types::Method::Post,
-            &url,
-            headers,
-            Some(body_bytes),
+        // Google Place Photo always responds with JPEG bytes.
+        match lachuoi::alt_text::alt::generate(
+            data.clone(),
+            "image/jpeg".to_string(),
+            provider.clone(),
+            lang.clone(),
+            "concise".to_string(),
         )
         .await
         {
-            Ok(resp_body) => {
-                match serde_json::from_slice::<Value>(&resp_body) {
-                    Ok(resp) => {
-                        let text = resp["candidates"][0]["content"]["parts"][0]
-                            ["text"]
-                            .as_str()
-                            .unwrap_or("A cafe image.")
-                            .trim();
-                        r.pics_alt_texts.push(text.to_string());
-                    }
-                    Err(e) => {
-                        println!(
-                            "Warning: Failed to parse Gemini response for image {}: {:?}",
-                            i, e
-                        );
-                        r.pics_alt_texts.push("A cafe image.".to_string());
-                    }
-                }
-            }
+            Ok(text) => r.pics_alt_texts.push(text),
             Err(e) => {
                 println!(
                     "Warning: Failed to generate alt-text for image {}: {:?}",
@@ -499,13 +425,7 @@ async fn upload_mstd_images(r: &mut Place) -> Result<(), MyError> {
                     ),
                 ];
 
-                http_request(
-                    bindings::http::types::Method::Post,
-                    &url,
-                    headers,
-                    Some(body),
-                )
-                .await
+                http_request(Method::Post, &url, headers, Some(body)).await
             },
         )
         .await?;
@@ -557,7 +477,7 @@ async fn post_message(r: &Place) -> Result<(), MyError> {
         ];
 
         http_request(
-            bindings::http::types::Method::Post,
+            Method::Post,
             &format!("https://{}/api/v1/statuses", mstdn_uri),
             headers,
             Some(body),
@@ -591,20 +511,9 @@ fn get_geopoints() -> Result<Vec<Geopoint>> {
     Ok(geopoints)
 }
 
-fn main() -> Result<()> {
+async fn run() -> Result<()> {
     println!("Start checking");
 
-    futures::executor::block_on(async {
-        if let Err(e) = run().await {
-            eprintln!("Error: {:?}", e);
-        }
-    });
-
-    println!("Done");
-    Ok(())
-}
-
-async fn run() -> Result<()> {
     let geopoints = get_geopoints()?;
 
     for i in 0..10 {
@@ -640,13 +549,10 @@ async fn run() -> Result<()> {
                 println!("rating: {}", rr.rating);
                 println!("address: {}", rr.address);
 
-                generate_alt_texts(&mut rr)
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e))?;
-                upload_mstd_images(&mut rr)
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e))?;
+                generate_alt_texts(&mut rr).await?;
+                upload_mstd_images(&mut rr).await?;
                 post_message(&rr).await.map_err(|e| anyhow::anyhow!(e))?;
+                println!("Done");
                 return Ok(());
             }
             Err(e) => {
@@ -660,6 +566,19 @@ async fn run() -> Result<()> {
         "Could not find a cafe with 4 images after 10 attempts"
     ))
 }
+
+struct Component;
+
+impl exports::wasi::cli0_3_0::run::Guest for Component {
+    async fn run() -> Result<(), ()> {
+        if let Err(e) = run().await {
+            eprintln!("Error: {:?}", e);
+        }
+        Ok(())
+    }
+}
+
+export!(Component);
 
 #[cfg(test)]
 mod tests {
