@@ -82,8 +82,8 @@ side. The alt-text component reads its own provider key from the environment
 (`SYNTHETIC_API_KEY` / `GEMINI_API_KEY`), which is why `-S inherit-env=y`
 is required.
 
-Pinned component: `image-alt-text v0.1.1`, sha256
-`fc1474cffc91ef032a90a35b59f5d26b02f8b8f6c3840b57dd8e3099d6fafbb9`
+Pinned component: `image-alt-text v0.1.4`, sha256
+`8ecc60cef4b794e4298f6567659be8a58abf1927af6d172dee65d3958ffeee0a`
 (verified by `just alt-text`).
 
 For linting and testing:
