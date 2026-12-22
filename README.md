@@ -31,6 +31,7 @@ Built as a **WASI P3 (WebAssembly System Interface Preview 3)** component. Rando
 
 -   **Global Reach:** Selects from GeoNames `cities1000` via the linked `place-random` component, choosing a country first by weight and then a place within it by population.
 -   **Smart Filtering:** Excludes non-cafe place types and only keeps places meeting the minimum rating and rating count (defaults: 3.0 and 10).
+-   **Smart Photo Selection:** Downloads all available photos (up to 10) and lets the LLM choose the 4 that best represent the cafe and its location.
 -   **Resilient Uploads:** Retries Mastodon media and status posts on failure using a configurable exponential-style backoff.
 -   **Request Timeouts:** Every outgoing HTTP request has configurable connect/first-byte/between-bytes timeouts so a stalled fetch never hangs indefinitely.
 -   **AI-Powered Accessibility:** Automatically generates alt-text for cafe photos via the linked `image-alt-text` component (Synthetic or Gemini provider).
@@ -46,10 +47,12 @@ The bot uses environment variables for configuration. Use the `sample.env` file 
 | `MSTDN_URI` | **Yes** | The domain of your Mastodon instance (e.g., `mastodon.social`). |
 | `MSTDN_ACCESS_TOKEN` | **Yes** | Access token for your Mastodon bot account. |
 | `GOOGLE_API_KEY` | **Yes** | Google Cloud API key with the Places API enabled (city/cafe search + photos). |
-| `ALT_TEXT_PROVIDER` | No | Alt-text provider: `synthetic` (default) or `gemini`. |
+| `ALT_TEXT_PROVIDER` | No | Provider for alt-text and photo selection: `synthetic` (default) or `gemini`. |
 | `ALT_TEXT_LANG` | No | Alt-text language (`en`, `ko`, `ja`, …). Default: `en`. |
-| `SYNTHETIC_API_KEY` | With default provider | Key for `ALT_TEXT_PROVIDER=synthetic`. Read by the linked component. |
-| `GEMINI_API_KEY` | With `gemini` | Key for `ALT_TEXT_PROVIDER=gemini`. Read by the linked component. |
+| `SYNTHETIC_API_KEY` | With default provider | Key for `ALT_TEXT_PROVIDER=synthetic` (read by the linked component and used for photo selection). |
+| `SYNTHETIC_API_URL` | No | (Optional) Override the Synthetic chat-completions endpoint used for photo selection. Default: `https://api.synthetic.new/openai/v1/chat/completions`. |
+| `GEMINI_API_KEY` | With `gemini` | Key for `ALT_TEXT_PROVIDER=gemini` (read by the linked component and used for photo selection). |
+| `GEMINI_API_KEY_API_URI` | No | (Optional) Override the Gemini `generateContent` endpoint used for photo selection. Default: `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`. |
 | `WEIGHTED_COUNTRIES` | No | JSON object mapping ISO2 codes to `place-random` country weight factors; unlisted countries use 1 and 0 excludes a country. A country is selected first by factor, then a place within it by population (Default: `DE,GB,FR,ES,IT,TW,TH,VN,MX,PT,KR` at 2x; `CN` and `RU` at 0). A legacy comma-separated list is also accepted and treated as 2x. |
 | `EXCLUDED_PLACE_TYPE` | No | Comma-separated Google Places types to exclude from selection (Default: `hotel,lodge,gas_station,convenience_store,restaurant,bar`). |
 | `MIN_RATING` | No | Minimum Google Places rating for a cafe to be considered (Default: `3.0`). |
