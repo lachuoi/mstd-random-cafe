@@ -99,7 +99,18 @@ async fn sleep(d: std::time::Duration) {
 const DEFAULT_WEIGHTED_COUNTRIES: &str = "DE,GB,FR,ES,IT,TW,TH,VN,MX,PT,KR";
 
 fn country_weights_json_from(raw: &str) -> String {
-    let weights: serde_json::Map<String, Value> = raw
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "{}".to_string();
+    }
+    if trimmed.starts_with('{')
+        || serde_json::from_str::<Value>(trimmed).is_ok()
+    {
+        return trimmed.to_string();
+    }
+
+    // Backward-compatible list of ISO2 codes, each treated as 2x.
+    let weights: serde_json::Map<String, Value> = trimmed
         .split(',')
         .map(str::trim)
         .filter(|code| !code.is_empty())
@@ -562,6 +573,9 @@ mod tests {
 
     #[test]
     fn test_country_weights_json_from() {
+        let json = r#"{"FR":2,"US":3,"CN":0}"#;
+        assert_eq!(country_weights_json_from(json), json);
+
         let weights: Value =
             serde_json::from_str(&country_weights_json_from("de, GB,,fr"))
                 .unwrap();

@@ -29,7 +29,7 @@ Built as a **WASI P3 (WebAssembly System Interface Preview 3)** component. Rando
 
 ## 🛠 Features
 
--   **Global Reach:** Selects from GeoNames `cities1000` via the linked `place-random` component, population-weighted with configurable country weighting.
+-   **Global Reach:** Selects from GeoNames `cities1000` via the linked `place-random` component, choosing a country first by weight and then a place within it by population.
 -   **Smart Filtering:** Excludes non-cafe place types and only keeps places meeting the minimum rating and rating count (defaults: 3.0 and 10).
 -   **Resilient Uploads:** Retries Mastodon media and status posts on failure using a configurable exponential-style backoff.
 -   **Request Timeouts:** Every outgoing HTTP request has configurable connect/first-byte/between-bytes timeouts so a stalled fetch never hangs indefinitely.
@@ -50,7 +50,7 @@ The bot uses environment variables for configuration. Use the `sample.env` file 
 | `ALT_TEXT_LANG` | No | Alt-text language (`en`, `ko`, `ja`, …). Default: `en`. |
 | `SYNTHETIC_API_KEY` | With default provider | Key for `ALT_TEXT_PROVIDER=synthetic`. Read by the linked component. |
 | `GEMINI_API_KEY` | With `gemini` | Key for `ALT_TEXT_PROVIDER=gemini`. Read by the linked component. |
-| `WEIGHTED_COUNTRIES` | No | Comma-separated ISO2 codes given 2x selection weight by `place-random` (Default: `DE,GB,FR,ES,IT,TW,TH,VN,MX,PT,KR`). |
+| `WEIGHTED_COUNTRIES` | No | JSON object mapping ISO2 codes to `place-random` country weight factors; unlisted countries use 1 and 0 excludes a country. A country is selected first by factor, then a place within it by population (Default: `DE,GB,FR,ES,IT,TW,TH,VN,MX,PT,KR` at 2x). A legacy comma-separated list is also accepted and treated as 2x. |
 | `EXCLUDED_PLACE_TYPE` | No | Comma-separated Google Places types to exclude from selection (Default: `hotel,lodge,gas_station,convenience_store,restaurant,bar`). |
 | `MIN_RATING` | No | Minimum Google Places rating for a cafe to be considered (Default: `3.0`). |
 | `MIN_RATINGS_TOTAL` | No | Minimum number of user ratings required (Default: `10`). |
@@ -89,7 +89,7 @@ is required.
 Pinned components:
 
 -   `image-alt-text v0.1.4`, sha256 `8ecc60cef4b794e4298f6567659be8a58abf1927af6d172dee65d3958ffeee0a` (verified by `just alt-text`).
--   `place-random v0.0.2`, sha256 `253d0ff46a809fa1826b70296013be83dfeef9f185d968a79ed1f4ac61d80261` (verified by `just place-random`).
+-   `place-random v0.0.3`, sha256 `e38eb3b3867f2cd77bcc2ee6d283f9a29dff0f35beef493d2cad5497f46fc83e` (verified by `just place-random`).
 
 For linting and testing:
 ```bash
