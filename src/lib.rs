@@ -96,7 +96,7 @@ async fn sleep(d: std::time::Duration) {
     wasip3::clocks::monotonic_clock::wait_for(d.as_nanos() as u64).await;
 }
 
-const DEFAULT_WEIGHTED_COUNTRIES: &str = "DE,GB,FR,ES,IT,TW,TH,VN,MX,PT,KR";
+const DEFAULT_WEIGHTED_COUNTRIES: &str = r#"{"DE":2,"GB":2,"FR":2,"ES":2,"IT":2,"TW":2,"TH":2,"VN":2,"MX":2,"PT":2,"KR":2,"CN":0,"RU":0}"#;
 
 fn country_weights_json_from(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -584,6 +584,18 @@ mod tests {
         let empty: Value =
             serde_json::from_str(&country_weights_json_from("")).unwrap();
         assert_eq!(empty, json!({}));
+    }
+
+    #[test]
+    fn test_default_country_weights() {
+        let weights: Value = serde_json::from_str(&country_weights_json_from(
+            DEFAULT_WEIGHTED_COUNTRIES,
+        ))
+        .unwrap();
+        assert_eq!(weights["DE"], json!(2));
+        assert_eq!(weights["KR"], json!(2));
+        assert_eq!(weights["CN"], json!(0));
+        assert_eq!(weights["RU"], json!(0));
     }
 
     #[test]

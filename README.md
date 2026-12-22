@@ -50,7 +50,7 @@ The bot uses environment variables for configuration. Use the `sample.env` file 
 | `ALT_TEXT_LANG` | No | Alt-text language (`en`, `ko`, `ja`, …). Default: `en`. |
 | `SYNTHETIC_API_KEY` | With default provider | Key for `ALT_TEXT_PROVIDER=synthetic`. Read by the linked component. |
 | `GEMINI_API_KEY` | With `gemini` | Key for `ALT_TEXT_PROVIDER=gemini`. Read by the linked component. |
-| `WEIGHTED_COUNTRIES` | No | JSON object mapping ISO2 codes to `place-random` country weight factors; unlisted countries use 1 and 0 excludes a country. A country is selected first by factor, then a place within it by population (Default: `DE,GB,FR,ES,IT,TW,TH,VN,MX,PT,KR` at 2x). A legacy comma-separated list is also accepted and treated as 2x. |
+| `WEIGHTED_COUNTRIES` | No | JSON object mapping ISO2 codes to `place-random` country weight factors; unlisted countries use 1 and 0 excludes a country. A country is selected first by factor, then a place within it by population (Default: `DE,GB,FR,ES,IT,TW,TH,VN,MX,PT,KR` at 2x; `CN` and `RU` at 0). A legacy comma-separated list is also accepted and treated as 2x. |
 | `EXCLUDED_PLACE_TYPE` | No | Comma-separated Google Places types to exclude from selection (Default: `hotel,lodge,gas_station,convenience_store,restaurant,bar`). |
 | `MIN_RATING` | No | Minimum Google Places rating for a cafe to be considered (Default: `3.0`). |
 | `MIN_RATINGS_TOTAL` | No | Minimum number of user ratings required (Default: `10`). |
