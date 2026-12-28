@@ -74,6 +74,13 @@ compose mode="debug": alt-text place-random
 clean:
     cargo clean
 
+# The .cwasm output is host- and Wasmtime-version-specific; regenerate it
+# after upgrading Wasmtime or moving to another CPU.
+#
+# Compose the bot and precompile it into a Wasmtime `.cwasm` artifact.
+cwasm mode="debug": (compose mode)
+    wasmtime compile -S p3 -o dist/mstd-random-cafe.cwasm dist/mstd-random-cafe.wasm
+
 # Run the project (composes, then runs the linked component)
 run mode="debug": (compose mode)
     @set -a; \
@@ -84,7 +91,14 @@ run mode="debug": (compose mode)
 # Run the project in release mode
 run-release: (run "release")
 
-# Tag and push a release; GitHub Actions builds and uploads the wasm files.
+# Run the precompiled component (must match the local Wasmtime version)
+run-cwasm mode="debug": (cwasm mode)
+    @set -a; \
+      [ -f .env ] && . ./.env; \
+      set +a; \
+      wasmtime run --allow-precompiled {{ wt }} dist/mstd-random-cafe.cwasm
+
+# Tag and push a release; GitHub Actions builds and uploads the wasm + cwasm files.
 # Usage: just release 0.0.5
 release version:
     #!/usr/bin/env bash
