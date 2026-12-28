@@ -83,7 +83,7 @@ the exact Wasmtime version and host architecture/CPU features used to build
 them. Regenerate it on the deployment machine after upgrading Wasmtime;
 running a mismatched `.cwasm` fails with an incompatible-artifact error.
 Release `.cwasm` assets are precompiled on x86_64 Linux with Wasmtime
-`52.0.0`; run them with that exact Wasmtime version, or rebuild locally with
+`52.0.1`; run them with that exact Wasmtime version, or rebuild locally with
 `just cwasm release`.
 
 ### How the composition works

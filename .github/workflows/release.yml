@@ -17,8 +17,8 @@ jobs:
       # Precompiled .cwasm artifacts are tied to the exact Wasmtime version
       # (Wasmtime does not guarantee compatibility across releases) as well as
       # the target architecture. Bump both values together.
-      WASMTIME_VERSION: "52.0.0"
-      WASMTIME_SHA256: "40b9eea23f28010d0de957433dd90bb55e00f985a130b96eb4c4255c8328dab7"
+      WASMTIME_VERSION: "52.0.1"
+      WASMTIME_SHA256: "d9ba28a44c5eef07c6ca9290264433087895a601aef48ba7ea37d92922fdca9b"
     steps:
       - uses: actions/checkout@v2
 
